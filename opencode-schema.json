@@ -4,6 +4,10 @@
     "agent": {
       "description": "Agent configuration",
       "properties": {
+        "description": {
+          "description": "Human-readable description of the agent's role",
+          "type": "string"
+        },
         "maxTokens": {
           "description": "Maximum tokens for the agent",
           "minimum": 1,
@@ -100,11 +104,61 @@
             "high"
           ],
           "type": "string"
+        },
+        "permission": {
+          "$ref": "#/definitions/permission"
+        },
+        "prompt": {
+          "description": "Custom system prompt for the agent identity",
+          "type": "string"
+        },
+        "steps": {
+          "description": "Maximum number of tool-call steps",
+          "type": "integer",
+          "minimum": 1
+        },
+        "temperature": {
+          "description": "Temperature for the agent's responses",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 2
         }
       },
       "required": [
         "model"
       ],
+      "type": "object"
+    },
+    "permission": {
+      "description": "Per-tool permission configuration. Each tool can be set to 'allow', 'deny', or 'ask'. Unset fields inherit from defaults.",
+      "properties": {
+        "bash": { "$ref": "#/definitions/permissionValue" },
+        "edit": { "$ref": "#/definitions/permissionValue" },
+        "glob": { "$ref": "#/definitions/permissionValue" },
+        "grep": { "$ref": "#/definitions/permissionValue" },
+        "read": { "$ref": "#/definitions/permissionValue" },
+        "task": { "$ref": "#/definitions/permissionValue" },
+        "webfetch": { "$ref": "#/definitions/permissionValue" },
+        "websearch": { "$ref": "#/definitions/permissionValue" }
+      },
+      "type": "object"
+    },
+    "permissionValue": {
+      "description": "Permission level for a tool",
+      "enum": ["allow", "deny", "ask"],
+      "type": "string"
+    },
+    "mode": {
+      "description": "Named permission mode that can be applied orthogonally to any agent",
+      "properties": {
+        "description": {
+          "description": "Human-readable description of the mode",
+          "type": "string"
+        },
+        "permission": {
+          "$ref": "#/definitions/permission"
+        }
+      },
       "type": "object"
     }
   },
@@ -227,6 +281,21 @@
         },
         "title": {
           "$ref": "#/definitions/agent"
+        }
+      },
+      "type": "object"
+    },
+    "modes": {
+      "additionalProperties": {
+        "$ref": "#/definitions/mode"
+      },
+      "description": "Named permission modes applicable to any agent via --mode flag",
+      "properties": {
+        "plan": {
+          "$ref": "#/definitions/mode"
+        },
+        "build": {
+          "$ref": "#/definitions/mode"
         }
       },
       "type": "object"

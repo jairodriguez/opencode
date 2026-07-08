@@ -43,11 +43,48 @@ const (
 	AgentTitle      AgentName = "title"
 )
 
+// PermissionValue defines the access level for a tool permission.
+type PermissionValue string
+
+const (
+	PermissionAllow PermissionValue = "allow"
+	PermissionDeny  PermissionValue = "deny"
+	PermissionAsk   PermissionValue = "ask"
+)
+
+// PermissionConfig defines per-tool permission settings for an agent or mode.
+// Any nil field inherits from the global default or parent agent.
+type PermissionConfig struct {
+	Read      *PermissionValue `json:"read,omitempty"`
+	Edit      *PermissionValue `json:"edit,omitempty"`
+	Bash      *PermissionValue `json:"bash,omitempty"`
+	Glob      *PermissionValue `json:"glob,omitempty"`
+	Grep      *PermissionValue `json:"grep,omitempty"`
+	WebFetch  *PermissionValue `json:"webfetch,omitempty"`
+	WebSearch *PermissionValue `json:"websearch,omitempty"`
+	Task      *PermissionValue `json:"task,omitempty"`
+}
+
+// ModeConfig defines a named permission set that can be applied orthogonally
+// to any agent via the --mode flag. Modes override agent permissions but
+// cannot relax a deny (deny stays deny).
+type ModeConfig struct {
+	Description string           `json:"description,omitempty"`
+	Permission  PermissionConfig `json:"permission,omitempty"`
+}
+
 // Agent defines configuration for different LLM models and their token limits.
+// The Prompt, Description, Permission, Temperature, and MaxSteps fields are
+// optional and allow custom agent identities with specialized behavior.
 type Agent struct {
-	Model           models.ModelID `json:"model"`
-	MaxTokens       int64          `json:"maxTokens"`
-	ReasoningEffort string         `json:"reasoningEffort"` // For openai models low,medium,heigh
+	Model           models.ModelID    `json:"model"`
+	MaxTokens       int64             `json:"maxTokens"`
+	ReasoningEffort string            `json:"reasoningEffort"` // For openai models low,medium,heigh
+	Description     string            `json:"description,omitempty"`
+	Prompt          string            `json:"prompt,omitempty"`
+	Permission      *PermissionConfig `json:"permission,omitempty"`
+	Temperature     *float64          `json:"temperature,omitempty"`
+	MaxSteps        *int              `json:"steps,omitempty"`
 }
 
 // Provider defines configuration for an LLM provider.
@@ -88,6 +125,7 @@ type Config struct {
 	Providers    map[models.ModelProvider]Provider `json:"providers,omitempty"`
 	LSP          map[string]LSPConfig              `json:"lsp,omitempty"`
 	Agents       map[AgentName]Agent               `json:"agents,omitempty"`
+	Modes        map[string]ModeConfig             `json:"modes,omitempty"`
 	Debug        bool                              `json:"debug,omitempty"`
 	DebugLSP     bool                              `json:"debugLSP,omitempty"`
 	ContextPaths []string                          `json:"contextPaths,omitempty"`
@@ -205,6 +243,29 @@ func Load(workingDir string, debug bool) (*Config, error) {
 
 	if cfg.Agents == nil {
 		cfg.Agents = make(map[AgentName]Agent)
+	}
+
+	// Set default modes if none are configured.
+	// "plan" = read-only analysis, "build" = full read-write execution.
+	if cfg.Modes == nil {
+		cfg.Modes = make(map[string]ModeConfig)
+		allow := PermissionAllow
+		deny := PermissionDeny
+		ask := PermissionAsk
+		cfg.Modes["plan"] = ModeConfig{
+			Description: "Read-only analysis and planning",
+			Permission: PermissionConfig{
+				Read: &allow, Edit: &deny, Bash: &ask,
+				Glob: &allow, Grep: &allow, Task: &deny,
+			},
+		}
+		cfg.Modes["build"] = ModeConfig{
+			Description: "Full read-write execution",
+			Permission: PermissionConfig{
+				Read: &allow, Edit: &allow, Bash: &allow,
+				Glob: &allow, Grep: &allow, Task: &allow,
+			},
+		}
 	}
 
 	// Override the max tokens for title agent
@@ -469,6 +530,59 @@ func applyDefaultValues() {
 			cfg.MCPServers[k] = v
 		}
 	}
+}
+
+// ResolvePermission merges a base permission (from agent) with an override
+// (from mode). The override wins when set, except that deny always stays deny
+// (a mode cannot relax an agent's restriction).
+func ResolvePermission(base, override *PermissionConfig) *PermissionConfig {
+	if base == nil {
+		return override
+	}
+	if override == nil {
+		return base
+	}
+	merged := *base
+	deny := PermissionDeny
+	// Helper: for each field, override wins unless base is deny
+	resolve := func(b, o *PermissionValue) *PermissionValue {
+		if o != nil {
+			if b != nil && *b == deny {
+				return b // deny stays deny
+			}
+			return o
+		}
+		return b
+	}
+	merged.Read = resolve(base.Read, override.Read)
+	merged.Edit = resolve(base.Edit, override.Edit)
+	merged.Bash = resolve(base.Bash, override.Bash)
+	merged.Glob = resolve(base.Glob, override.Glob)
+	merged.Grep = resolve(base.Grep, override.Grep)
+	merged.WebFetch = resolve(base.WebFetch, override.WebFetch)
+	merged.WebSearch = resolve(base.WebSearch, override.WebSearch)
+	merged.Task = resolve(base.Task, override.Task)
+	return &merged
+}
+
+// GetAgentPermission returns the effective permission for an agent after
+// applying an optional mode override. Returns nil if neither agent nor mode
+// defines permissions (use global defaults).
+func GetAgentPermission(agentName AgentName, modeName string) *PermissionConfig {
+	var base *PermissionConfig
+	if agent, ok := cfg.Agents[agentName]; ok {
+		base = agent.Permission
+	}
+
+	var override *PermissionConfig
+	if modeName != "" {
+		if mode, ok := cfg.Modes[modeName]; ok {
+			permCopy := mode.Permission
+			override = &permCopy
+		}
+	}
+
+	return ResolvePermission(base, override)
 }
 
 // It validates model IDs and providers, ensuring they are supported.
